@@ -94,6 +94,9 @@ jobs:
           edit(W, "currLang != Languages.ARABIC", "currLang != Languages.ARABIC && currLang != Languages.PERSIAN")
           edit(W, "currLang == Languages.ARABIC", "currLang == Languages.ARABIC || currLang == Languages.PERSIAN")
 
+          # keep highlight marks (_ and *) in place in right-to-left text
+          edit(U, "|| c == ')' || c == '(';", "|| c == ')' || c == '(' || c == '_' || c == '*';")
+
           # translations
           SAMPLE = {
            "scenes": {"scenes.titlescene.play":"بازی", "scenes.titlescene.enter":"ورود به سیاه\u200cچال",
@@ -106,9 +109,9 @@ jobs:
           for name in "actors items journal levels misc plants scenes ui windows".split():
               out = G / "core/src/main/assets/messages" / name / (name + "_fa.properties")
               text = "".join("%s=%s\n" % kv for kv in SAMPLE.get(name, {}).items())
-              mine = MINE / "translations" / out.name
-              if mine.exists():
-                  text += mine.read_text(encoding="utf-8-sig")
+              for mine in (MINE / "translations" / out.name, MINE / out.name):
+                  if mine.exists():
+                      text += "\n" + mine.read_text(encoding="utf-8-sig")
               if text:
                   out.write_text(text, encoding="utf-8")
           print("Persian added")
