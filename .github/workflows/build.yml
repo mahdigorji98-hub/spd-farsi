@@ -1,0 +1,123 @@
+name: Build Persian APK
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: mine
+      - uses: actions/checkout@v5
+        with:
+          repository: 00-Evan/shattered-pixel-dungeon
+          ref: v4.0.4
+          path: game
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Keep one signing key (so updates keep your saves)
+        run: |
+          if [ ! -f mine/debug.keystore ]; then
+            keytool -genkeypair -keystore mine/debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug"
+            cd mine
+            git config user.name builder
+            git config user.email builder@users.noreply.github.com
+            git add debug.keystore
+            git commit -m "Add signing key"
+            git push
+          fi
+          mkdir -p ~/.android
+          cp "$GITHUB_WORKSPACE/mine/debug.keystore" ~/.android/debug.keystore
+      - name: Add Persian
+        run: |
+          curl -fL -o game/core/src/main/assets/fonts/arabic_plus_english.ttf https://raw.githubusercontent.com/rastikerdar/vazirmatn/v33.003/fonts/ttf/Vazirmatn-Regular.ttf
+          cat > patch.py <<'EOF'
+          import pathlib, shutil, sys
+
+          G = pathlib.Path(sys.argv[1])
+          MINE = pathlib.Path(sys.argv[2])
+          CORE = "core/src/main/java/com/shatteredpixel/shatteredpixeldungeon/"
+
+          def edit(path, old, new):
+              p = G / path
+              s = p.read_text(encoding="utf-8")
+              if old not in s:
+                  sys.exit("NOT FOUND in %s: %s" % (path, old))
+              p.write_text(s.replace(old, new), encoding="utf-8")
+
+          U = CORE + "messages/ArabicUtils.java"
+          B = r"\\p{InARABIC_PRESENTATION_FORMS_B}"
+          A = B + r"|\\p{InARABIC_PRESENTATION_FORMS_A}"
+          edit(U, B, A)
+          edit("android/src/main/java/com/shatteredpixel/shatteredpixeldungeon/android/AndroidPlatformSupport.java", B, A)
+
+          # Persian letters: isolated form (end, start, middle follow it)
+          edit(U, "ARMap.put(0x064A, (char) 0xFEF1);",
+           "ARMap.put(0x064A, (char) 0xFEF1);\n" +
+           "".join("\t\tARMap.put(0x%04X, (char) 0x%04X);\n" % x for x in
+             [(0x067E,0xFB56),(0x0686,0xFB7A),(0x0698,0xFB8A),(0x06A9,0xFB8E),(0x06AF,0xFB92),(0x06CC,0xFBFC)]))
+          edit(U, "finalOnly.add((char) 0x0649);",
+           "finalOnly.add((char) 0x0649);\n\t\tfinalOnly.add((char) 0x0698);")
+
+          # also check the first letter of a word
+          edit(U, "boolean arabicWord = false;",
+           "boolean arabicWord = Character.UnicodeBlock.of(c) == Character.UnicodeBlock.ARABIC;")
+
+          # keep numbers and English runs left-to-right inside reversed words
+          edit(U, "\t\t\t\t} else {\n\t\t\t\t\t//non-Arabic words just get appended",
+           """
+          					java.util.regex.Matcher run = Pattern.compile(
+          							"[0-9A-Za-z\\\\u06F0-\\\\u06F9]+([.,:/\\\\-][0-9A-Za-z\\\\u06F0-\\\\u06F9]+)*")
+          							.matcher(result.substring(resultEnd));
+          					while (run.find()){
+          						result.replace(resultEnd + run.start(), resultEnd + run.end(),
+          								new StringBuilder(run.group()).reverse().toString());
+          					}
+
+          				} else {
+          					//non-Arabic words just get appended""")
+
+          # half-space breaks letter joining above, then gets removed
+          edit(U, "return result.toString();", 'return result.toString().replace("\\u200C", "");')
+
+          edit(CORE + "messages/Languages.java", 'ESPERANTO("esperanto",',
+           'PERSIAN("فارسی",        "fa", Status.X_UNFINISH, null, null),\n\tESPERANTO("esperanto",')
+          edit(CORE + "messages/Languages.java", "|| lang == ARABIC;", "|| lang == ARABIC || lang == PERSIAN;")
+          edit(CORE + "messages/Messages.java", "if (lang == Languages.ARABIC) locale",
+           "if (lang == Languages.ARABIC || lang == Languages.PERSIAN) locale")
+          W = CORE + "windows/WndSettings.java"
+          edit(W, "currLang != Languages.ARABIC", "currLang != Languages.ARABIC && currLang != Languages.PERSIAN")
+          edit(W, "currLang == Languages.ARABIC", "currLang == Languages.ARABIC || currLang == Languages.PERSIAN")
+
+          # translations
+          SAMPLE = {
+           "scenes": {"scenes.titlescene.play":"بازی", "scenes.titlescene.enter":"ورود به سیاه\u200cچال",
+             "scenes.titlescene.rankings":"رتبه\u200cبندی", "scenes.titlescene.journal":"دفترچه",
+             "scenes.titlescene.news":"اخبار", "scenes.titlescene.changes":"تغییرات",
+             "scenes.titlescene.settings":"تنظیمات", "scenes.titlescene.about":"درباره",
+             "scenes.startscene.title":"بازی\u200cهای در جریان", "scenes.startscene.new":"بازی جدید",
+             "scenes.heroselectscene.title":"قهرمانت را انتخاب کن"},
+          }
+          for name in "actors items journal levels misc plants scenes ui windows".split():
+              out = G / "core/src/main/assets/messages" / name / (name + "_fa.properties")
+              text = "".join("%s=%s\n" % kv for kv in SAMPLE.get(name, {}).items())
+              mine = MINE / "translations" / out.name
+              if mine.exists():
+                  text += mine.read_text(encoding="utf-8-sig")
+              if text:
+                  out.write_text(text, encoding="utf-8")
+          print("Persian added")
+          EOF
+          python3 patch.py game mine
+      - name: Build APK
+        working-directory: game
+        run: ./gradlew :android:assembleDebug
+      - uses: actions/upload-artifact@v6
+        with:
+          name: persian-apk
+          path: game/android/build/outputs/apk/debug/*.apk
